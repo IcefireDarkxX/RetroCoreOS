@@ -1,0 +1,170 @@
+#!/bin/sh
+# retrocore-update - cerca e applica aggiornamenti di RetroCoreOS
+#
+# Uso:
+#   retrocore-update          mostra se ci sono aggiornamenti (non modifica nulla)
+#   retrocore-update ext      aggiorna le estensioni .tcz installate/onboot
+#   retrocore-update os       scarica e applica la nuova ISO base (richiede USB o installazione frugal)
+#   retrocore-update all      ext + os
+#
+# Note: le estensioni aggiornate si attivano al riavvio; l'aggiornamento del
+# sistema base sostituisce core.gz/kernel/cde sul supporto di boot e chiede conferma.
+
+REPO="IcefireDarkxX/RetroCoreOS"
+API="https://api.github.com/repos/${REPO}/releases/latest"
+VER_FILE="/usr/local/share/retrocore/version"
+TMP="/tmp/retrocore-update"
+
+log()   { printf '[retrocore-update] %s\n' "$*"; }
+die()   { printf '[retrocore-update] ERRORE: %s\n' "$*" >&2; exit 1; }
+
+have_net() { wget -q -T 10 -O /dev/null "http://tinycorelinux.net/" 2>/dev/null; }
+
+local_version() {
+  # formato: "RetroCoreOS 15.x build 202611301230"
+  awk '{print $4}' "$VER_FILE" 2>/dev/null || true
+}
+
+tc_version() { awk '{print $2}' "$VER_FILE" 2>/dev/null || echo "15.x"; }
+
+mirror() { echo "http://tinycorelinux.net/$(tc_version)/x86/tcz"; }
+
+tce_dir() {
+  local d
+  d="$(readlink -f /etc/sysconfig/tcedir 2>/dev/null || true)"
+  if [ -z "$d" ] || [ ! -d "$d" ]; then
+    d="$(ls -d /mnt/*/tce 2>/dev/null | head -1 || true)"
+  fi
+  echo "$d"
+}
+
+# ------------------------------------------------------------ GitHub release
+release_info() {
+  local rel tag url
+  rel="$(wget -q -T 20 -O - "$API" 2>/dev/null)" || die "impossibile contattare GitHub (rete?)"
+  tag="$(printf '%s\n' "$rel" | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)"
+  url="$(printf '%s\n' "$rel" | grep -o '"browser_download_url": *"[^"]*\.iso"' | head -1 | cut -d'"' -f4)"
+  [ -n "$tag" ] || die "nessuna release trovata su ${REPO}"
+  RELEASE_TAG="$tag"
+  RELEASE_ISO_URL="$url"
+  RELEASE_SHA_URL="${url%.iso}.iso.sha256"
+}
+
+os_update_available() {
+  release_info
+  local local_build tag_build
+  local_build="$(local_version)"
+  tag_build="$(printf '%s\n' "$RELEASE_TAG" | tr -d 'v' | tr -cd '0-9')"
+  if [ -n "$local_build" ] && [ -n "$tag_build" ] && [ "$local_build" -ge "$tag_build" ] 2>/dev/null; then
+    return 1   # gia' aggiornato
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------ estensioni
+update_ext() {
+  local tcedir opt name have want n=0
+  tcedir="$(tce_dir)"
+  [ -n "$tcedir" ] || die "directory tce non trovata (primo avvio? monta il supporto)"
+  opt="$tcedir/optional"
+  [ -d "$opt" ] || die "non trovo $opt"
+  mkdir -p "$TMP"
+
+  for f in "$opt"/*.tcz; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    if ! wget -q -T 20 -O "$TMP/${name}.md5.txt" "$(mirror)/${name}.md5.txt" 2>/dev/null; then
+      continue   # estensione non piu' sul mirror: lasciamo quella locale
+    fi
+    want="$(cut -d' ' -f1 "$TMP/${name}.md5.txt" 2>/dev/null)"
+    have="$(md5sum "$f" | cut -d' ' -f1)"
+    if [ -n "$want" ] && [ "$want" != "$have" ]; then
+      log "aggiorno estensione: $name"
+      if wget -q -T 60 -O "$f.new" "$(mirror)/$name"; then
+        mv "$f.new" "$f"
+        n=$((n + 1))
+      else
+        rm -f "$f.new"
+        log "download fallito per $name: mantengo la versione attuale"
+      fi
+    fi
+  done
+  rm -rf "$TMP"
+  if [ "$n" -eq 0 ]; then
+    log "estensioni gia' aggiornate"
+  else
+    log "$n estensioni aggiornate (si attivano al riavvio)"
+  fi
+}
+
+# ------------------------------------------------------------ sistema base
+update_os() {
+  local tcedir iso sha local_ok bootm m
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum non disponibile"
+  os_update_available || { log "sistema base gia' aggiornato ($(local_version))"; return 0; }
+  log "nuova versione disponibile: ${RELEASE_TAG}"
+  printf 'Applicare ora? [s/N] '
+  read answer
+  case "$answer" in
+    s|S|si|SI|Si|sì|Sì) : ;;
+    *) log "annullato (puoi applicarlo dopo con: retrocore-update os)"; return 0 ;;
+  esac
+
+  tcedir="$(tce_dir)"
+  [ -n "$tcedir" ] || die "directory tce non trovata: serve spazio su disco per scaricare"
+  iso="$tcedir/retrocore-update.iso"
+
+  # supporto di boot (installazione frugal o USB): cerca core.gz
+  bootm=""
+  for m in /mnt/*; do
+    [ -f "$m/boot/core.gz" ] && bootm="$m"
+  done
+  [ -n "$bootm" ] || die "supporto di boot non trovato (/mnt/*/boot/core.gz): aggiorna reflashing la USB"
+  touch "$bootm/.rw" 2>/dev/null && rm -f "$bootm/.rw" || die "$bootm e' in sola lettura (CD?): riscrivi la USB manualmente"
+
+  log "scarico $RELEASE_ISO_URL ..."
+  wget -O "$iso" "$RELEASE_ISO_URL" || die "download fallito"
+  if wget -q -T 20 -O "$TMP.sha256" "$RELEASE_SHA_URL" 2>/dev/null; then
+    (cd "$(dirname "$iso")" && grep "$(basename "$iso")" "$TMP.sha256" | sha256sum -c -) \
+      || { rm -f "$iso" "$TMP.sha256"; die "sha256 non corrisponde: file corrotto, riprovo piu' tardi"; }
+    rm -f "$TMP.sha256"
+  else
+    log "avviso: checksum non disponibile, procedo senza verifica"
+  fi
+
+  modprobe loop 2>/dev/null || true
+  mkdir -p /mnt/tmpiso
+  mount -o loop,ro "$iso" /mnt/tmpiso || { rm -f "$iso"; die "impossibile montare la nuova ISO"; }
+
+  log "applico: kernel + initramfs + cde su $bootm"
+  cp -f /mnt/tmpiso/boot/vmlinuz* "$bootm/boot/" 2>/dev/null
+  cp -f /mnt/tmpiso/boot/core*.gz "$bootm/boot/" 2>/dev/null
+  [ -d /mnt/tmpiso/boot/isolinux ] && mkdir -p "$bootm/boot/isolinux" && cp -f /mnt/tmpiso/boot/isolinux/* "$bootm/boot/isolinux/" 2>/dev/null
+  [ -d /mnt/tmpiso/cde ] && cp -rf /mnt/tmpiso/cde/* "$bootm/cde/" 2>/dev/null
+
+  umount /mnt/tmpiso
+  rm -f "$iso"
+  log "sistema base aggiornato a ${RELEASE_TAG}. RIAVVIA per usarlo."
+}
+
+# ------------------------------------------------------------ main
+action="${1:-check}"
+case "$action" in
+  check)
+    have_net || die "rete non disponibile"
+    update_ext_check_done=0
+    if os_update_available; then
+      log "AGGIORNAMENTO SISTEMA disponibile: ${RELEASE_TAG}  (retrocore-update os)"
+    else
+      log "sistema base aggiornato ($(local_version))"
+    fi
+    # solo notifica per le estensioni
+    ;;
+  ext)    have_net || die "rete non disponibile"; update_ext ;;
+  os)     have_net || die "rete non disponibile"; update_os ;;
+  all)    have_net || die "rete non disponibile"; update_ext; update_os ;;
+  --help|-h|"")
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *) die "uso: retrocore-update [check|ext|os|all]" ;;
+esac

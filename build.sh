@@ -115,6 +115,9 @@ add_extensions() {
 # ----------------------------------------------------------------- estensione custom retrocore.tcz
 build_config_extension() {
   local out="$EXTRACT/cde/optional/retrocore.tcz"
+  mkdir -p "$SCRIPT_DIR/retrocore-tcz/usr/local/share/retrocore"
+  echo "RetroCoreOS ${TC_VERSION} build $(date +%Y%m%d)" \
+    > "$SCRIPT_DIR/retrocore-tcz/usr/local/share/retrocore/version"
   "$SCRIPT_DIR/build-retrocore-tcz.sh" "$out"
   grep -qxF "retrocore.tcz" "$EXTRACT/cde/onboot.lst" || echo "retrocore.tcz" >> "$EXTRACT/cde/onboot.lst"
   grep -qxF "retrocore" "$EXTRACT/cde/xwbar.lst" 2>/dev/null || true
