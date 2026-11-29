@@ -1,0 +1,40 @@
+name: release-iso
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installa strumenti di build
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget squashfs-tools xorriso
+
+      - name: Costruisce RetroCore ISO
+        run: ./build.sh
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum *.iso > RetroCoreOS.iso.sha256
+          cat *.sha256
+
+      - name: Pubblica la Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$(date +%Y%m%d-%H%M)"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "RetroCoreOS $TAG" \
+            --notes "ISO completa di RetroCoreOS. La chiavetta/o il PC con 'retrocore-update' usera' questo tag per verificare gli aggiornamenti." \
+            *.iso *.md5.txt RetroCoreOS.iso.sha256
