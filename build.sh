@@ -146,6 +146,14 @@ replace_boot_config() {
   [[ -f "$EXTRACT${orig_initrd}" ]] || die "initramfs non trovato ($orig_initrd): la ISO risulterebbe non avviabile"
   sed -i "s|@ORIG_APPEND@|${orig:-quiet}|; s|@ORIG_KERNEL@|${orig_kernel}|g; s|@ORIG_INITRD@|${orig_initrd}|g; s|@TC_VERSION@|${TC_VERSION}|g" \
     "$SCRIPT_DIR/config/isolinux.cfg"
+  # verifiche di sicurezza: senza initrd il kernel va in panic, senza 'cde' le estensioni
+  # (incluso X e il desktop) non si caricano e si finisce in console
+  grep -q '@ORIG_' "$SCRIPT_DIR/config/isolinux.cfg" \
+    && die "placeholder non risolti nella configurazione di boot"
+  grep -q 'initrd=' "$SCRIPT_DIR/config/isolinux.cfg" \
+    || die "initrd mancante nelle voci di menu: la ISO andrebbe in kernel panic"
+  grep -q ' cde ' "$SCRIPT_DIR/config/isolinux.cfg" \
+    || die "boot code 'cde' mancante: il desktop non si caricherebbe"
   cp "$SCRIPT_DIR/config/isolinux.cfg" "$cfg_dir/isolinux.cfg"
   cp "$SCRIPT_DIR/config/isolinux.cfg" "$WORK/isolinux.cfg.retrocore"
   sed "s|@TC_VERSION@|${TC_VERSION}|g" "$SCRIPT_DIR/config/boot.msg" > "$cfg_dir/boot.msg"
