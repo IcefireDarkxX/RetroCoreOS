@@ -125,11 +125,23 @@ replace_boot_config() {
   local cfg_dir="$EXTRACT/boot/isolinux"
   [[ -d "$cfg_dir" ]] || cfg_dir="$EXTRACT/boot/syslinux"
   [[ -d "$cfg_dir" ]] || die "directory isolinux/syslinux non trovata nell'ISO"
-  local orig_kernel orig
+  local orig_kernel orig orig_initrd f
   orig_kernel="$(grep -hoE '/boot/vmlinuz[0-9]*' "$cfg_dir"/isolinux.cfg 2>/dev/null | head -1 || true)"
   orig="$(grep -h -E '^\s*APPEND' "$cfg_dir"/isolinux.cfg 2>/dev/null | head -1 | sed 's/^\s*APPEND\s*//' || true)"
+  # initramfs: prima la direttiva INITRD separata, poi initrd= dentro APPEND, infine ricerca del file
+  orig_initrd="$(grep -hiE '^\s*INITRD' "$cfg_dir"/isolinux.cfg 2>/dev/null | head -1 | awk '{print $2}' || true)"
+  if [[ -z "$orig_initrd" ]]; then
+    orig_initrd="$(grep -hiE '^\s*APPEND' "$cfg_dir"/isolinux.cfg 2>/dev/null \
+      | grep -oiE 'initrd=[^ ]+' | head -1 | cut -d= -f2 || true)"
+  fi
+  if [[ -z "$orig_initrd" ]]; then
+    f="$(find "$EXTRACT/boot" -maxdepth 1 -name 'core*.gz' 2>/dev/null | head -1 || true)"
+    [[ -n "$f" ]] && orig_initrd="/boot/$(basename "$f")"
+  fi
   : "${orig_kernel:=/boot/vmlinuz}"
-  sed -i "s|@ORIG_APPEND@|${orig:-quiet}|; s|@ORIG_KERNEL@|${orig_kernel}|g; s|@TC_VERSION@|${TC_VERSION}|g" \
+  : "${orig_initrd:=/boot/core.gz}"
+  [[ -f "$EXTRACT${orig_initrd}" ]] || die "initramfs non trovato ($orig_initrd): la ISO risulterebbe non avviabile"
+  sed -i "s|@ORIG_APPEND@|${orig:-quiet}|; s|@ORIG_KERNEL@|${orig_kernel}|g; s|@ORIG_INITRD@|${orig_initrd}|g; s|@TC_VERSION@|${TC_VERSION}|g" \
     "$SCRIPT_DIR/config/isolinux.cfg"
   cp "$SCRIPT_DIR/config/isolinux.cfg" "$cfg_dir/isolinux.cfg"
   cp "$SCRIPT_DIR/config/isolinux.cfg" "$WORK/isolinux.cfg.retrocore"
