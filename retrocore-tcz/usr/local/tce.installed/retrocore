@@ -34,6 +34,18 @@ add_backup_excludes() {
 }
 add_backup_excludes
 
+# ---------------------------------------------------------------- X server di default
+# Xorg di serie per la risoluzione nativa (Xvesa e' limitato dal BIOS VESA).
+# MA se si e' scelto la voce "video" (nomodeset) usiamo Xvesa: con i modeset
+# disattivati Xorg puo' non partire e si finisce sulla console invece del desktop.
+use_xorg=1
+case "$(cat /proc/cmdline 2>/dev/null)" in
+  *nomodeset*) use_xorg=0 ;;
+esac
+if [ "$use_xorg" = 1 ] && [ -x /usr/local/bin/Xorg ]; then
+  echo "Xorg" > /etc/sysconfig/Xserver
+fi
+
 # ---------------------------------------------------------------- home utente
 h="/home/tc"
 [ -d "$h" ] || exit 0
